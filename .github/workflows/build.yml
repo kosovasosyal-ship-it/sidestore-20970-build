@@ -1,22 +1,31 @@
-# Experimental, not an official SideStore release.
-# Upstream sources and reviewed patch are pinned for reproducibility.
+# Unofficial experimental build. No Apple signing credentials required.
 name: SideStore 20970 experimental IPA
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Standard macOS runner
+        type: choice
+        required: true
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - xcode-27
+          - macos-26
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: xcode-27
-    timeout-minutes: 40
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - name: Checkout official SideStore sources
         uses: actions/checkout@v7
         with:
           repository: SideStore/SideStore
           ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
-          submodules: recursive
-          fetch-depth: 0
+          submodules: false
+          fetch-depth: 1
           persist-credentials: false
       - name: Apply pinned SideSign PR 15
         shell: bash
@@ -24,10 +33,11 @@ jobs:
           set -euo pipefail
           patch=963bb456041407535948aed989185cce8c129073
           dir=Dependencies/SideSign
-          git -C "$dir" fetch --no-tags origin refs/pull/15/head
+          git submodule update --init --depth 1 "$dir"
+          git -C "$dir" fetch --no-tags --depth=2 origin refs/pull/15/head
           test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$patch"
           git -C "$dir" show --stat "$patch"
-          git -C "$dir" show --format= --binary "$patch" > "$RUNNER_TEMP/sidesign.patch"
+          git -C "$dir" diff --binary "$patch^" "$patch" > "$RUNNER_TEMP/sidesign.patch"
           if git -C "$dir" apply --check "$RUNNER_TEMP/sidesign.patch"; then
             git -C "$dir" apply "$RUNNER_TEMP/sidesign.patch"
           else
@@ -37,10 +47,51 @@ jobs:
           grep -F 'X-Apple-Client-App-Name' "$dir/Sources/DeveloperPortal/Authentication.swift"
           git -C "$dir" diff --check
           git -C "$dir" diff --cached --check
-      - name: Select Xcode version used upstream
-        uses: maxim-lobanov/setup-xcode@v1.7.0
+          git submodule status
+          head -n 1 "$dir/Package.swift"
+          echo 'Verified pinned SideSign patch against the SideStore submodule.' >> "$GITHUB_STEP_SUMMARY"
+  build:
+    needs: preflight
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    steps:
+      - name: Checkout official SideStore sources
+        uses: actions/checkout@v7
         with:
-          xcode-version: '27.2'
+          repository: SideStore/SideStore
+          ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply pinned SideSign PR 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch=963bb456041407535948aed989185cce8c129073
+          dir=Dependencies/SideSign
+          git -C "$dir" fetch --no-tags --depth=2 origin refs/pull/15/head
+          test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$patch"
+          git -C "$dir" show --stat "$patch"
+          git -C "$dir" diff --binary "$patch^" "$patch" > "$RUNNER_TEMP/sidesign.patch"
+          if git -C "$dir" apply --check "$RUNNER_TEMP/sidesign.patch"; then
+            git -C "$dir" apply "$RUNNER_TEMP/sidesign.patch"
+          else
+            git -C "$dir" apply --3way "$RUNNER_TEMP/sidesign.patch"
+          fi
+          grep -F 'X-Apple-I-Client-Bundle-Id' "$dir/Sources/DeveloperPortal/Authentication.swift"
+          grep -F 'X-Apple-Client-App-Name' "$dir/Sources/DeveloperPortal/Authentication.swift"
+          git -C "$dir" diff --check
+          git -C "$dir" diff --cached --check
+      - name: Select Xcode and verify device SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
       - name: Install build tools
         run: brew install ldid xcbeautify
       - name: Build and package IPA
@@ -54,6 +105,8 @@ jobs:
           test -s SideStore.ipa
           unzip -tq SideStore.ipa
           unzip -Z1 SideStore.ipa | grep -Fx 'Payload/SideStore.app/Info.plist'
+          unzip -p SideStore.ipa Payload/SideStore.app/SideStore > "$RUNNER_TEMP/ios-binary"
+          xcrun lipo -verify_arch arm64 "$RUNNER_TEMP/ios-binary"
           mv SideStore.ipa SideStore-20970-experimental.ipa
           shasum -a 256 SideStore-20970-experimental.ipa > SHA256.txt
           printf '%s\n' 'SideStore: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0' 'SideSign PR #15: 963bb456041407535948aed989185cce8c129073' > SOURCE.txt
