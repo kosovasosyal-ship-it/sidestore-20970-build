@@ -1,0 +1,69 @@
+# Experimental, not an official SideStore release.
+# Upstream sources and reviewed patch are pinned for reproducibility.
+name: SideStore 20970 experimental IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - name: Checkout official SideStore sources
+        uses: actions/checkout@v7
+        with:
+          repository: SideStore/SideStore
+          ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Apply pinned SideSign PR 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch=963bb456041407535948aed989185cce8c129073
+          dir=Dependencies/SideSign
+          git -C "$dir" fetch --no-tags origin refs/pull/15/head
+          test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$patch"
+          git -C "$dir" show --stat "$patch"
+          git -C "$dir" show --format= --binary "$patch" > "$RUNNER_TEMP/sidesign.patch"
+          if git -C "$dir" apply --check "$RUNNER_TEMP/sidesign.patch"; then
+            git -C "$dir" apply "$RUNNER_TEMP/sidesign.patch"
+          else
+            git -C "$dir" apply --3way "$RUNNER_TEMP/sidesign.patch"
+          fi
+          grep -F 'X-Apple-I-Client-Bundle-Id' "$dir/Sources/DeveloperPortal/Authentication.swift"
+          grep -F 'X-Apple-Client-App-Name' "$dir/Sources/DeveloperPortal/Authentication.swift"
+          git -C "$dir" diff --check
+          git -C "$dir" diff --cached --check
+      - name: Select Xcode version used upstream
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: '27.2'
+      - name: Install build tools
+        run: brew install ldid xcbeautify
+      - name: Build and package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          if [ -f Podfile ]; then pod install; fi
+          NSUnbufferedIO=YES make build 2>&1 | xcbeautify --renderer github-actions
+          make fakesign ipa
+          test -s SideStore.ipa
+          unzip -tq SideStore.ipa
+          unzip -Z1 SideStore.ipa | grep -Fx 'Payload/SideStore.app/Info.plist'
+          mv SideStore.ipa SideStore-20970-experimental.ipa
+          shasum -a 256 SideStore-20970-experimental.ipa > SHA256.txt
+          printf '%s\n' 'SideStore: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0' 'SideSign PR #15: 963bb456041407535948aed989185cce8c129073' > SOURCE.txt
+      - name: Upload unsigned experimental IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-20970-experimental
+          path: |
+            SideStore-20970-experimental.ipa
+            SHA256.txt
+            SOURCE.txt
+          if-no-files-found: error
+          retention-days: 7
