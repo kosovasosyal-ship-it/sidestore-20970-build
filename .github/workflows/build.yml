@@ -131,7 +131,7 @@ jobs:
           unzip -tq SideStore.ipa
           unzip -Z1 SideStore.ipa | grep -Fx 'Payload/SideStore.app/Info.plist'
           unzip -p SideStore.ipa Payload/SideStore.app/SideStore > "$RUNNER_TEMP/ios-binary"
-          xcrun lipo -verify_arch arm64 "$RUNNER_TEMP/ios-binary"
+          xcrun lipo "$RUNNER_TEMP/ios-binary" -verify_arch arm64
           mv SideStore.ipa SideStore-20970-experimental.ipa
           shasum -a 256 SideStore-20970-experimental.ipa > SHA256.txt
           printf '%s\n' 'SideStore: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0' 'SideSign PR #15: 963bb456041407535948aed989185cce8c129073' > SOURCE.txt
