@@ -1,0 +1,164 @@
+# Unofficial experimental build. No Apple signing credentials required.
+name: SideStore iPhone experimental 2
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-exp2.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout official SideStore sources
+        uses: actions/checkout@v7
+        with:
+          repository: SideStore/SideStore
+          ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
+          submodules: false
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply reviewed SideSign changes for 20970, 29004 and 503
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch=859ba4755d174dda73be3c93c1fde63621c851d4
+          base=752d1ef602aa792a432ffa1e71646dc1ecf7363c
+          dir=Dependencies/SideSign
+          git submodule update --init --depth 1 "$dir"
+          git -C "$dir" fetch --no-tags --depth=4 https://github.com/wtfdelphia/SideSign.git "$patch"
+          test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$patch"
+          test "$(git -C "$dir" rev-parse "$patch~3")" = "$base"
+          git -C "$dir" diff --stat "$base" "$patch"
+          git -C "$dir" diff --binary "$base" "$patch" > "$RUNNER_TEMP/sidesign.patch"
+          git -C "$dir" apply --3way --whitespace=fix "$RUNNER_TEMP/sidesign.patch"
+          test -z "$(git -C "$dir" ls-files -u)"
+          git -C "$dir" diff --cached --check
+          auth="$dir/Sources/DeveloperPortal/Authentication.swift"
+          for key in X-Apple-I-Client-Bundle-Id X-Apple-Client-App-Name X-Apple-App-Info X-Xcode-Version resolvedClientInfo resolvedSerialNumber; do
+            grep -F "$key" "$auth"
+          done
+          grep -F 'fallbackSerialNumber' "$dir/Sources/Constants.swift"
+          grep -F 'Mac OS X;' "$auth"
+          git -C "$dir" rev-parse HEAD
+          git submodule status
+          head -n 1 "$dir/Package.swift"
+          echo 'Verified pinned SideSign patch against the SideStore submodule.' >> "$GITHUB_STEP_SUMMARY"
+  build:
+    needs: preflight
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout official SideStore sources
+        uses: actions/checkout@v7
+        with:
+          repository: SideStore/SideStore
+          ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Apply reviewed SideSign changes for 20970, 29004 and 503
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch=859ba4755d174dda73be3c93c1fde63621c851d4
+          base=752d1ef602aa792a432ffa1e71646dc1ecf7363c
+          dir=Dependencies/SideSign
+          git submodule update --init --depth 1 "$dir"
+          git -C "$dir" fetch --no-tags --depth=4 https://github.com/wtfdelphia/SideSign.git "$patch"
+          test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$patch"
+          test "$(git -C "$dir" rev-parse "$patch~3")" = "$base"
+          git -C "$dir" diff --stat "$base" "$patch"
+          git -C "$dir" diff --binary "$base" "$patch" > "$RUNNER_TEMP/sidesign.patch"
+          git -C "$dir" apply --3way --whitespace=fix "$RUNNER_TEMP/sidesign.patch"
+          test -z "$(git -C "$dir" ls-files -u)"
+          git -C "$dir" diff --cached --check
+          auth="$dir/Sources/DeveloperPortal/Authentication.swift"
+          for key in X-Apple-I-Client-Bundle-Id X-Apple-Client-App-Name X-Apple-App-Info X-Xcode-Version resolvedClientInfo resolvedSerialNumber; do
+            grep -F "$key" "$auth"
+          done
+          grep -F 'fallbackSerialNumber' "$dir/Sources/Constants.swift"
+          grep -F 'Mac OS X;' "$auth"
+          git -C "$dir" rev-parse HEAD
+      - name: Select Xcode and verify device SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_27.2.app ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Verify and install pinned Procursus ldid
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64)
+              url='https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64'
+              sha=d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6 ;;
+            arm64)
+              url='https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64'
+              sha=99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 --max-time 120 "$url" -o ldid
+          echo "$sha  ldid" | shasum -a 256 -c -
+          chmod +x ldid
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Save matching source with submodules and licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule status --recursive > "$RUNNER_TEMP/modules.txt"
+          tar --exclude=.git -czf "$RUNNER_TEMP/SideStore-20970-exp2-source.tar.gz" .
+          tar -tzf "$RUNNER_TEMP/SideStore-20970-exp2-source.tar.gz" > "$RUNNER_TEMP/contents.txt"
+          grep 'Dependencies/SideSign/Sources/DeveloperPortal/Authentication.swift$' "$RUNNER_TEMP/contents.txt"
+      - name: Compile SideStore for iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          if [ -f Podfile ]; then pod install; fi
+          if command -v xcbeautify >/dev/null; then
+            NSUnbufferedIO=YES make build 2>&1 | tee "$RUNNER_TEMP/build.log" | xcbeautify --renderer github-actions || { tail -n 60 "$RUNNER_TEMP/build.log"; exit 1; }
+          else
+            make build
+          fi
+      - name: Package and verify iPhone IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          make fakesign ipa
+          test -s SideStore.ipa
+          unzip -tq SideStore.ipa
+          unzip -Z1 SideStore.ipa | grep -Fx 'Payload/SideStore.app/Info.plist'
+          unzip -p SideStore.ipa Payload/SideStore.app/SideStore > "$RUNNER_TEMP/ios-binary"
+          xcrun lipo "$RUNNER_TEMP/ios-binary" -verify_arch arm64
+          mv SideStore.ipa SideStore-20970-exp2.ipa
+          cp "$RUNNER_TEMP/SideStore-20970-exp2-source.tar.gz" .
+          cp "$RUNNER_TEMP/sidesign.patch" .
+          shasum -a 256 SideStore-20970-exp2.ipa SideStore-20970-exp2-source.tar.gz sidesign.patch > SHA256.txt
+          shasum -a 256 -c SHA256.txt
+          cat SHA256.txt >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'SideStore: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0' 'wtfdelphia/SideSign: 752d1ef602aa792a432ffa1e71646dc1ecf7363c..859ba4755d174dda73be3c93c1fde63621c851d4' > SOURCE.txt
+          cat "$RUNNER_TEMP/modules.txt" >> SOURCE.txt
+          xcodebuild -version >> SOURCE.txt
+          echo "Workflow: $GITHUB_SHA" >> SOURCE.txt
+      - name: Upload unsigned experimental IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: SideStore-20970-exp2
+          path: |
+            SideStore-20970-exp2.ipa
+            SideStore-20970-exp2-source.tar.gz
+            sidesign.patch
+            SHA256.txt
+            SOURCE.txt
+          if-no-files-found: error
+          retention-days: 30
