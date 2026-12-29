@@ -1,0 +1,68 @@
+name: Publish experimental SideStore build 4
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'kosovasosyal-ship-it/sidestore-20970-build' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify the successful build and its exact artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/52488716406 --jq '.head_sha + ":" + .conclusion')" = 'daa6b75a6c4db35130eaeb17c65421d783dfbd78:success'
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18132212028 --jq '.digest')" = 'sha256:e406c8062078e5e10183e2175e981210e93707137693f88da65388b22a4c43d4'
+          gh run download 52488716406 --repo "$GITHUB_REPOSITORY" --name SideStore-20970-experimental --dir out
+          cd out
+          test -s SideStore-20970-experimental.ipa
+          sha256sum -c SHA256.txt
+          unzip -tq SideStore-20970-experimental.ipa
+          grep -Fx 'SideStore: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0' SOURCE.txt
+          grep -Fx 'SideSign PR #15: 963bb456041407535948aed989185cce8c129073' SOURCE.txt
+      - name: Get matching upstream sources and submodules
+        uses: actions/checkout@v7
+        with:
+          repository: SideStore/SideStore
+          ref: a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0
+          path: SideStore
+          submodules: recursive
+          persist-credentials: false
+      - name: Include the exact SideSign change and matching sources
+        run: |
+          set -euo pipefail
+          dir=SideStore/Dependencies/SideSign
+          patch=963bb456041407535948aed989185cce8c129073
+          git -C "$dir" fetch --no-tags --depth=2 origin refs/pull/15/head
+          test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$patch"
+          git -C "$dir" diff --binary "$patch^" "$patch" > "$RUNNER_TEMP/sidesign.patch"
+          if git -C "$dir" apply --check "$RUNNER_TEMP/sidesign.patch"; then
+            git -C "$dir" apply "$RUNNER_TEMP/sidesign.patch"
+          else
+            git -C "$dir" apply --3way "$RUNNER_TEMP/sidesign.patch"
+          fi
+          grep -F 'X-Apple-I-Client-Bundle-Id' "$dir/Sources/DeveloperPortal/Authentication.swift"
+          cp out/SOURCE.txt SideStore/BUILD-SOURCE.txt
+          cp "$RUNNER_TEMP/sidesign.patch" SideStore/SideSign-15.patch
+          tar --exclude='.git' -czf out/SideStore-20970-source.tar.gz SideStore
+          (cd out && sha256sum SideStore-20970-source.tar.gz >> SHA256.txt)
+      - name: Publish a prerelease without changing Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          **Gayriresmî deneysel iPhone derlemesi.** SideStore ekibinin resmî sürümü değildir. Apple hesabıyla girişteki -20970 hatası için [SideSign #15](https://github.com/SideStore/SideSign/pull/15) yamasını içerir. Düzeltme gerçek cihazda doğrulanmadı.
+
+          **İndirme** — Assets altındaki **SideStore-20970-experimental.ipa** dosyasını seçin. Kendi Apple hesabınız için yeniden imzalama gerekir.
+
+          - [Başarılı derleme #4](https://github.com/kosovasosyal-ship-it/sidestore-20970-build/actions/runs/52488716406) · [Derleme tarifi](https://github.com/kosovasosyal-ship-it/sidestore-20970-build/blob/daa6b75a6c4db35130eaeb17c65421d783dfbd78/.github/workflows/build.yml)
+          - [SideStore kaynak sürümü](https://github.com/SideStore/SideStore/commit/a6cb0e7b5cbe8ab5feef2a357dc9a6bdd6ad5aa0) · [Uygulanan değişiklik](https://github.com/SideStore/SideSign/commit/963bb456041407535948aed989185cce8c129073)
+          - Yamalı kaynak kod ve alt modüller **SideStore-20970-source.tar.gz** içindedir. Derleme talimatları için yukarıdaki derleme tarifini kullanın. Lisans ve katkı bilgileri kaynak arşivinde korunmuştur.
+          NOTES
+          cd out
+          gh release create 'v20970-exp.1' --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title 'SideStore · 20970 deneysel sürüm 1' --notes-file "$RUNNER_TEMP/notes.md" SideStore-20970-experimental.ipa SHA256.txt SOURCE.txt SideStore-20970-source.tar.gz
